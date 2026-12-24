@@ -1,0 +1,116 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>AR POOL</title>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#020405;--panel:#141a1f;--emerald:#0b7a55;--cyan:#27f0e0;--silver:#c9d2d8}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--silver);font-family:'Chakra Petch',system-ui,sans-serif}
+.screen,#portrait{display:none;position:fixed;inset:0;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.screen.on{display:flex}
+#menu,#lobby{background:radial-gradient(ellipse at 50% 120%,var(--emerald),var(--bg) 65%)}
+h1{font-size:clamp(34px,13vh,80px);color:#fff;letter-spacing:.1em;text-shadow:0 0 24px var(--cyan)}
+.row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;align-items:center}
+button,input{font-family:inherit;font-size:16px;border-radius:8px;padding:9px 18px;background:var(--panel);color:#fff;border:1px solid var(--silver)}
+button{border-color:var(--cyan);font-weight:700}
+button:active{background:var(--emerald)}
+#code{width:130px;text-transform:uppercase}
+#bar{display:flex;gap:10px;align-items:center;padding:5px;font-size:14px}
+#bar button{padding:5px 12px}
+canvas{flex:1;min-height:0;width:100%;touch-action:none}
+#portrait{z-index:9;background:var(--bg);padding:30px}
+@media(orientation:portrait){#portrait{display:flex}}
+</style>
+<div id="menu" class="screen on">
+  <h1>AR POOL</h1>
+  <input id="name" maxlength="14" placeholder="Your name">
+  <div class="row"><button id="quick">Quick match</button><button id="create">Play with friends</button><button id="practice">Practice</button></div>
+  <div class="row"><input id="code" maxlength="6" placeholder="Code"><button id="join">Join room</button></div>
+  <p id="note" role="status"></p>
+</div>
+<div id="lobby" class="screen"><h1 id="title"></h1><p id="who"></p><button id="ready">I’m ready</button><button class="leave">Leave</button></div>
+<div id="game" class="screen">
+  <div id="bar"><b id="turn"></b><meter id="pow" max="1" value="0"></meter><button id="again"></button><button class="leave">Leave</button></div>
+  <canvas id="c"></canvas>
+</div>
+<div id="portrait">Turn your phone sideways to play.</div>
+<script src="/socket.io/socket.io.js"></script>
+<script src="../shared/pool.js"></script>
+<script>
+const $=id=>document.getElementById(id),cv=$('c'),g=cv.getContext('2d'),P=Pool,{W,H,R}=P;
+const sock=window.io?io():null;
+const token=sessionStorage.token||(sessionStorage.token=Math.random().toString(36).slice(2)+Date.now());
+const COL=['#fff','#f5c518','#1456d9','#d62828','#6a2c91','#f77f00','#0a8f4a','#8a2432','#111'];
+let S,M,anim,drag,placing,practice,sent,k=1,ox=0,oy=0,ac;
+try{$('name').value=localStorage.name||''}catch{}
+const me=()=>{try{localStorage.name=$('name').value}catch{}return{name:$('name').value,token}};
+const show=id=>document.querySelectorAll('.screen').forEach(e=>e.classList.toggle('on',e.id===id));
+async function full(){try{await document.documentElement.requestFullscreen();await screen.orientation.lock('landscape')}catch{}}
+function beep(f){try{ac=ac||new AudioContext();const o=ac.createOscillator(),v=ac.createGain(),t=ac.currentTime;o.frequency.value=f;v.gain.setValueAtTime(.15,t);v.gain.exponentialRampToValueAtTime(.001,t+.12);o.connect(v).connect(ac.destination);o.start();o.stop(t+.12)}catch{}}
+function go(ev,extra){full();if(!sock)return $('note').textContent='Online play needs the game server running.';$('note').textContent='';sock.emit(ev,{...me(),...extra})}
+$('quick').onclick=()=>go('quick');
+$('create').onclick=()=>go('create');
+$('join').onclick=()=>go('join',{code:$('code').value.trim()});
+$('practice').onclick=()=>{full();practice=true;S=P.newGame();anim=null;show('game')};
+$('ready').onclick=()=>sock.emit('ready');
+$('again').onclick=()=>{if(practice){S=P.newGame();anim=null}else sock.emit('ready')};
+document.querySelectorAll('.leave').forEach(b=>b.onclick=()=>{if(!practice&&sock)sock.emit('leave');delete sessionStorage.room;M=S=anim=null;practice=false;show('menu')});
+if(sock){
+  sock.on('connect',()=>{if(sessionStorage.room)sock.emit('join',{...me(),code:sessionStorage.room})});
+  sock.on('waiting',()=>{$('title').textContent='Searching…';$('who').textContent='Looking for an opponent';$('ready').hidden=true;show('lobby')});
+  sock.on('closed',m=>{delete sessionStorage.room;M=S=anim=null;show('menu');$('note').textContent=m});
+  sock.on('room',m=>{
+    sessionStorage.room=m.code;M=m;S=m.state;practice=sent=false;
+    if(S){if(m.frames){anim={f:m.frames,t:performance.now(),n:16};beep(180)}show('game');return}
+    $('title').textContent=m.code;$('ready').hidden=m.players.length<2;
+    $('who').textContent=m.players.map(p=>'🎱 '+p.name+(p.ready?' (ready)':'')).join('   vs   ')+(m.players.length<2?'. Share this code with a friend.':'');
+    show('lobby');
+  });
+}
+const can=()=>S&&!anim&&S.winner===null&&(practice||(M&&!sent&&S.turn===M.you&&M.players.every(p=>p.online)));
+const pos=e=>{const b=cv.getBoundingClientRect(),d=cv.width/b.width;return{x:((e.clientX-b.left)*d-ox)/k,y:((e.clientY-b.top)*d-oy)/k}};
+const aim=()=>{const x=drag.a.x-drag.b.x,y=drag.a.y-drag.b.y;return{angle:Math.atan2(y,x),power:Math.min(1,Math.hypot(x,y)/220)}};
+cv.onpointerdown=e=>{if(!can())return;cv.setPointerCapture(e.pointerId);const p=pos(e),c=S.balls[0];if(S.hand&&Math.hypot(p.x-c.x,p.y-c.y)<30)placing=true;else drag={a:p,b:p}};
+cv.onpointermove=e=>{const p=pos(e);if(placing&&can()&&P.canPlace(S,p.x,p.y))Object.assign(S.balls[0],p);if(drag)drag.b=p};
+cv.onpointercancel=()=>{drag=null;placing=false};
+cv.onpointerup=()=>{
+  placing=false;if(!drag)return;const a=aim();drag=null;if(a.power<.04||!can())return;
+  if(practice){anim={f:P.shot(S,a.angle,a.power),t:performance.now(),n:16};beep(180)}
+  else{sent=true;sock.emit('shoot',{...a,x:S.balls[0].x,y:S.balls[0].y})}
+};
+function disc(x,y,r,c){g.fillStyle=c;g.beginPath();g.arc(x,y,r,0,7);g.fill()}
+function ball(n,x,y){
+  disc(x+3,y+4,R,'#0006');disc(x,y,R,n>8?'#fff':COL[n]);
+  if(n>8){g.save();g.beginPath();g.arc(x,y,R,0,7);g.clip();g.fillStyle=COL[n-8];g.fillRect(x-R,y-6,2*R,12);g.restore()}
+  if(n){disc(x,y,5.5,'#fff');g.fillStyle='#000';g.font='bold 8px sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText(n,x,y+.5)}
+  disc(x-4,y-4,3,'#fff8');
+}
+function guide({angle,power}){
+  const c=S.balls[0],ux=Math.cos(angle),uy=Math.sin(angle);
+  let t=Math.min(ux?((ux>0?W-R:R)-c.x)/ux:1e4,uy?((uy>0?H-R:R)-c.y)/uy:1e4);
+  for(const b of S.balls.slice(1)){if(b.in)continue;const x=b.x-c.x,y=b.y-c.y,a=x*ux+y*uy,q=4*R*R-(x*x+y*y-a*a);if(a>0&&q>0)t=Math.min(t,a-Math.sqrt(q))}
+  g.strokeStyle='#27f0e0';g.lineWidth=2;g.setLineDash([8,6]);g.beginPath();g.moveTo(c.x,c.y);g.lineTo(c.x+ux*t,c.y+uy*t);g.stroke();g.setLineDash([]);
+  g.beginPath();g.arc(c.x+ux*t,c.y+uy*t,R,0,7);g.stroke();
+  const d=18+power*70;g.strokeStyle='#c9d2d8';g.lineWidth=6;g.beginPath();g.moveTo(c.x-ux*d,c.y-uy*d);g.lineTo(c.x-ux*(d+260),c.y-uy*(d+260));g.stroke();
+}
+function draw(now){
+  requestAnimationFrame(draw);if(!S)return;
+  const d=Math.min(devicePixelRatio,2);
+  if(cv.width!==Math.round(cv.clientWidth*d)||cv.height!==Math.round(cv.clientHeight*d)){cv.width=Math.round(cv.clientWidth*d);cv.height=Math.round(cv.clientHeight*d)}
+  k=Math.min(cv.width/(W+80),cv.height/(H+80));ox=(cv.width-W*k)/2;oy=(cv.height-H*k)/2;
+  g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,cv.width,cv.height);g.setTransform(k,0,0,k,ox,oy);
+  g.fillStyle='#2a1b14';g.fillRect(-36,-36,W+72,H+72);g.strokeStyle='#c9d2d8';g.lineWidth=3;g.strokeRect(-36,-36,W+72,H+72);
+  const felt=g.createRadialGradient(W/2,H/2,50,W/2,H/2,600);felt.addColorStop(0,'#129a6c');felt.addColorStop(1,'#064a35');g.fillStyle=felt;g.fillRect(0,0,W,H);
+  P.POCKETS.forEach(p=>disc(p[0],p[1],23,'#000'));
+  let f=anim&&anim.f[Math.floor((now-anim.t)/33.3)];
+  if(anim&&!f)anim=null;
+  if(f){const n=f.filter(Boolean).length;if(n<anim.n)beep(520);anim.n=n}
+  S.balls.forEach((b,i)=>{const p=f?f[i]:!b.in&&[b.x,b.y];if(p)ball(b.n,p[0],p[1])});
+  if(drag&&can()){guide(aim());$('pow').value=aim().power}else $('pow').value=0;
+  const t=S.turn,away=!practice&&M&&M.players.some(p=>!p.online),gr=S.groups[t];
+  $('turn').textContent=anim?'Balls rolling…':S.winner!==null?(practice?'Rack finished':S.winner===M.you?'You win':'You lose'):away?'Opponent disconnected, waiting…':(practice?'Player '+(t+1):t===M.you?'Your turn':M.players[t].name+'’s turn')+(gr?', '+gr+'s':'')+(S.msg?'. '+S.msg:'');
+  $('again').hidden=!practice&&S.winner===null;
+  $('again').textContent=practice?'Reset table':M&&M.players[M.you].ready?'Waiting for rematch':'Rematch';
+}
+requestAnimationFrame(draw);
+</script></html>
